@@ -9,6 +9,7 @@ import {
 } from "./api";
 import { Activities } from "./Activities";
 import { Remote } from "./Remote";
+import { TextEntry } from "./TextEntry";
 import { Devices } from "./Devices";
 
 type Tab = "activities" | "remote" | "devices";
@@ -151,6 +152,16 @@ export function App() {
           <span className={connected ? "dot up" : "dot"} />
           {connected ? "connected" : "offline"}
         </span>
+
+        {/* Floats over the page rather than taking space in it: appearing and
+            disappearing mid-navigation must not move the buttons under a
+            thumb that is already on its way to them. */}
+        {tab === "remote" && remoteDevice?.state.keyboard != null && (
+          <TextEntry
+            text={remoteDevice.state.keyboard}
+            onChange={(text) => send(remoteDevice.id, { text })}
+          />
+        )}
       </header>
 
       <main>

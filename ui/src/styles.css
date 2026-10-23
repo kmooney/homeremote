@@ -39,6 +39,9 @@ body {
 }
 
 header {
+  /* Anchors the text entry, which floats just below it. */
+  position: relative;
+  z-index: 10;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -186,14 +189,19 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 .dpad .spacer { visibility: hidden; }
 
 .text-entry {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
   width: 100%;
-  margin-bottom: 12px;
   padding: 12px;
   font-size: 17px;
   border-radius: 12px;
   border: 1px solid var(--accent);
   background: var(--bg);
   color: var(--text);
+  /* Lifts it off the cards it covers. */
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
 }
 
 .row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
