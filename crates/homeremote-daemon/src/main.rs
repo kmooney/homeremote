@@ -211,6 +211,21 @@ async fn send(config_path: &std::path::Path, needle: &str, words: &[String]) -> 
     let command = cli::parse_command(words)?;
     let device = open(config_path, needle).await?;
 
+    // Switching outputs is planned against which zones are on, which the
+    // receiver reports a moment after the socket connects.
+    if matches!(command, homeremote::device::Command::Output(_)) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let state = device.state().await;
+            let known = state.power.is_some()
+                && state.zone2.as_ref().is_some_and(|zone| zone.power.is_some());
+            if known || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     device
         .send(command.clone())
         .await
@@ -259,6 +274,7 @@ fn describe_event(event: &DeviceEvent) -> String {
         DeviceEvent::Input(input) => format!("input    {input}"),
         DeviceEvent::Keyboard(Some(text)) => format!("keyboard {text:?}"),
         DeviceEvent::Keyboard(None) => "keyboard closed".to_string(),
+        DeviceEvent::Zone2(zone) => format!("zone 2   {}", describe_zone(zone)),
         DeviceEvent::Reachability(up) => {
             format!("device   {}", if *up { "reachable" } else { "unreachable" })
         }
@@ -282,6 +298,24 @@ async fn print_state(device: &dyn Device) {
     show("mute", state.muted.map(|m| if m { "on".into() } else { "off".into() }));
     show("input", state.input);
     show("keyboard", state.keyboard.map(|text| format!("{text:?}")));
+    show("zone 2", state.zone2.as_ref().map(describe_zone));
+}
+
+fn describe_zone(zone: &homeremote::device::ZoneState) -> String {
+    let mut parts = Vec::new();
+    if let Some(on) = zone.power {
+        parts.push(if on { "on".to_string() } else { "off".to_string() });
+    }
+    if let Some(input) = &zone.input {
+        parts.push(input.clone());
+    }
+    if let Some(volume) = zone.volume {
+        parts.push(format!("{:.0}%", volume * 100.0));
+    }
+    if zone.muted == Some(true) {
+        parts.push("muted".into());
+    }
+    parts.join(", ")
 }
 
 fn init_tracing(verbose: bool) {

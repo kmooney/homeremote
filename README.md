@@ -38,6 +38,16 @@ rather than reporting a generic failure.
 
 Volume moves in **half steps**: `MVUP` goes 57 → 57.5, not 57 → 58.
 
+**Zones.** The remote's Output card picks where the receiver plays: the main
+zone (living room), zone 2 (kitchen), or both. `Both` sets zone 2's source to
+`SOURCE`, so it follows the main zone's input, including changes made with the
+physical remote. Switching rooms carries along whatever is playing. Volume and
+input go to whichever zones are playing. A kitchen playing its own source,
+separately, is left alone. `PW` is the whole receiver and `ZM` the main zone, so
+power on is `ZMON` (the living room only), and power off is `PWSTANDBY`
+(every zone). From the CLI: `homeremote send denon output zone2`. In an
+activity: `command = { output = "main" }`.
+
 ### Apple TV — discovery only
 
 Found on the network; control is the remaining phase. The Companion protocol

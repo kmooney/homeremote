@@ -50,6 +50,7 @@ export function App() {
             if ("muted" in payload) state.muted = payload.muted;
             if ("input" in payload) state.input = payload.input;
             if ("keyboard" in payload) state.keyboard = payload.keyboard;
+            if ("zone2" in payload) state.zone2 = payload.zone2;
             if ("reachability" in payload) state.reachable = payload.reachability;
             return { ...device, state };
           }),

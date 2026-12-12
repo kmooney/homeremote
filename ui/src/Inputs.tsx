@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Command, Device } from "./api";
+import { FOLLOWS_MAIN, outputOf, type Command, type Device } from "./api";
 
 interface Props {
   device: Device | null;
@@ -18,7 +18,12 @@ export function Inputs({ device, onSend }: Props) {
   const [open, setOpen] = useState(false);
   if (!device) return null;
 
-  const current = device.state.input;
+  // With only the kitchen playing, inputs go to the kitchen, so show its source.
+  const zone2Input = device.state.zone2?.input;
+  const current =
+    outputOf(device.state) === "zone2" && zone2Input && zone2Input !== FOLLOWS_MAIN
+      ? zone2Input
+      : device.state.input;
   const currentLabel =
     device.inputs.find((i) => i.code === current)?.label ?? current ?? "—";
 

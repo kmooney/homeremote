@@ -170,7 +170,10 @@ async fn already_satisfied(device: &dyn Device, command: &Command) -> bool {
     }
     match command {
         Command::Power(PowerState::On) => state.power == Some(true),
-        Command::Power(PowerState::Off) => state.power == Some(false),
+        // Every zone, not just the main one: the kitchen playing on its own
+        // still needs turning off.
+        Command::Power(PowerState::Off) => state.all_off(),
+        Command::Output(wanted) => state.output() == Some(*wanted),
         Command::Input(wanted) => state
             .input
             .as_deref()
@@ -203,7 +206,7 @@ fn publish(
 mod tests {
     use super::*;
     use homeremote::device::{
-        Capabilities, DeviceEvent, DeviceId, DeviceKind, DeviceState, NavKey,
+        Capabilities, DeviceEvent, DeviceId, DeviceKind, DeviceState, NavKey, Output, ZoneState,
     };
     use std::sync::Mutex;
     use tokio::sync::broadcast;
@@ -262,7 +265,43 @@ mod tests {
             muted: Some(false),
             input: Some("MPLAY".into()),
             keyboard: None,
+            zone2: None,
         }
+    }
+
+    fn zone2(power: bool, input: &str) -> Option<ZoneState> {
+        Some(ZoneState {
+            power: Some(power),
+            input: Some(input.into()),
+            ..ZoneState::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn power_off_is_not_skipped_while_the_kitchen_plays() {
+        let device = FakeDevice::new(DeviceState {
+            power: Some(false),
+            zone2: zone2(true, "NET"),
+            ..on_state()
+        });
+        assert!(!already_satisfied(&device, &Command::Power(PowerState::Off)).await);
+
+        let device = FakeDevice::new(DeviceState {
+            power: Some(false),
+            zone2: zone2(false, "NET"),
+            ..on_state()
+        });
+        assert!(already_satisfied(&device, &Command::Power(PowerState::Off)).await);
+    }
+
+    #[tokio::test]
+    async fn an_output_already_chosen_is_skipped() {
+        let device = FakeDevice::new(DeviceState {
+            zone2: zone2(true, "SOURCE"),
+            ..on_state()
+        });
+        assert!(already_satisfied(&device, &Command::Output(Output::Both)).await);
+        assert!(!already_satisfied(&device, &Command::Output(Output::Main)).await);
     }
 
     #[tokio::test]

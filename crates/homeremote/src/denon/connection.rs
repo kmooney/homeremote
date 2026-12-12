@@ -19,10 +19,12 @@ use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::denon::CONTROL_PORT;
-use crate::denon::protocol::{self, DEFAULT_MAX_VOLUME, Response, STATE_QUERIES, TERMINATOR};
+use crate::denon::protocol::{
+    self, DEFAULT_MAX_VOLUME, Response, STATE_QUERIES, Step, TERMINATOR,
+};
 use crate::device::{
     Capabilities, Command, Device, DeviceEvent, DeviceId, DeviceKind, DeviceState, InputOption,
-    PowerState, VolumeCmd,
+    Output, PowerState, VolumeCmd, ZoneState,
 };
 use crate::discovery::Discovered;
 use crate::{Error, Result};
@@ -147,7 +149,9 @@ impl DenonReceiver {
                     "cannot toggle power: the receiver's state is not known yet",
                 )),
             },
-            Command::Volume(VolumeCmd::ToggleMute) => match state.muted {
+            // Against the zone the remote is controlling: in the kitchen alone,
+            // the living room's mute is not the one to flip.
+            Command::Volume(VolumeCmd::ToggleMute) => match toggle_mute_source(&state) {
                 Some(muted) => Ok(Command::Volume(VolumeCmd::Mute(!muted))),
                 None => Err(Error::Unsupported(
                     "cannot toggle mute: the receiver's state is not known yet",
@@ -155,6 +159,26 @@ impl DenonReceiver {
             },
             other => Ok(other),
         }
+    }
+
+    /// Hand lines to the connection task and wait for them to be written.
+    async fn write(&self, lines: Vec<String>) -> Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let (ack, acked) = oneshot::channel();
+        self.commands
+            .try_send(Request { lines, ack })
+            .map_err(|_| Error::Unreachable(self.addr))?;
+        acked.await.map_err(|_| Error::Unreachable(self.addr))?
+    }
+}
+
+/// Which mute a toggle flips: zone 2's when only zone 2 is playing.
+fn toggle_mute_source(state: &DeviceState) -> Option<bool> {
+    match state.output() {
+        Some(Output::Zone2) => state.zone2.as_ref()?.muted,
+        _ => state.muted,
     }
 }
 
@@ -185,14 +209,25 @@ impl Device for DenonReceiver {
 
     async fn send(&self, command: Command) -> Result<()> {
         let command = self.resolve(command)?;
-        let max_volume = self.inner.lock().unwrap().max_volume;
-        let lines = protocol::encode(&command, max_volume)?;
+        let steps = {
+            let guard = self.inner.lock().unwrap();
+            protocol::plan(&command, &guard.state, guard.max_volume)?
+        };
 
-        let (ack, acked) = oneshot::channel();
-        self.commands
-            .try_send(Request { lines, ack })
-            .map_err(|_| Error::Unreachable(self.addr))?;
-        acked.await.map_err(|_| Error::Unreachable(self.addr))?
+        // Lines between waits go as one request. The waits happen here, not in
+        // the connection task, so the receiver's replies keep being read and
+        // other commands keep flowing while a zone powers up.
+        let mut batch = Vec::new();
+        for step in steps {
+            match step {
+                Step::Send(line) => batch.push(line),
+                Step::Wait(delay) => {
+                    self.write(std::mem::take(&mut batch)).await?;
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
+        self.write(batch).await
     }
 
     async fn state(&self) -> DeviceState {
@@ -348,6 +383,7 @@ fn apply(line: &str, events: &broadcast::Sender<DeviceEvent>, inner: &Arc<Mutex<
     };
     tracing::debug!(?response, "<- receiver");
 
+    let mut extra = None;
     let event = {
         let mut guard = inner.lock().unwrap();
         match response {
@@ -369,6 +405,24 @@ fn apply(line: &str, events: &broadcast::Sender<DeviceEvent>, inner: &Arc<Mutex<
                 guard.state.power = Some(on);
                 Some(DeviceEvent::Power(on))
             }
+            // Standby turns every zone off. `PWON` says nothing about which
+            // zones came on; each reports that itself with `ZM` or `Z2`.
+            Response::SystemPower(true) => None,
+            Response::SystemPower(false) => {
+                guard.state.power = Some(false);
+                if let Some(zone) = guard.state.zone2.as_mut() {
+                    zone.power = Some(false);
+                    extra = Some(DeviceEvent::Zone2(zone.clone()));
+                }
+                Some(DeviceEvent::Power(false))
+            }
+            Response::Zone2Power(on) => zone2(&mut guard.state, |z| z.power = Some(on)),
+            Response::Zone2Volume(units) => {
+                let level = protocol::normalised_from_units(units, guard.max_volume);
+                zone2(&mut guard.state, |z| z.volume = Some(level))
+            }
+            Response::Zone2Muted(muted) => zone2(&mut guard.state, |z| z.muted = Some(muted)),
+            Response::Zone2Input(input) => zone2(&mut guard.state, |z| z.input = Some(input)),
             Response::Input(input) => {
                 guard.state.input = Some(input.clone());
                 Some(DeviceEvent::Input(input))
@@ -389,9 +443,16 @@ fn apply(line: &str, events: &broadcast::Sender<DeviceEvent>, inner: &Arc<Mutex<
     };
 
     // A send with no subscribers is not an error; nobody may be watching yet.
-    if let Some(event) = event {
+    for event in [event, extra].into_iter().flatten() {
         let _ = events.send(event);
     }
+}
+
+/// Change zone 2's state and announce all of it.
+fn zone2(state: &mut DeviceState, change: impl FnOnce(&mut ZoneState)) -> Option<DeviceEvent> {
+    let zone = state.zone2.get_or_insert_with(ZoneState::default);
+    change(zone);
+    Some(DeviceEvent::Zone2(zone.clone()))
 }
 
 fn set_reachable(inner: &Arc<Mutex<Inner>>, events: &broadcast::Sender<DeviceEvent>, up: bool) {
@@ -406,6 +467,7 @@ fn set_reachable(inner: &Arc<Mutex<Inner>>, events: &broadcast::Sender<DeviceEve
             guard.state.volume = None;
             guard.state.muted = None;
             guard.state.input = None;
+            guard.state.zone2 = None;
         }
         changed
     };
@@ -453,7 +515,7 @@ mod tests {
     #[test]
     fn applying_lines_builds_up_state() {
         let (inner, events) = shared();
-        for line in ["PWON", "MV57", "MUOFF", "SIBD"] {
+        for line in ["PWON", "ZMON", "MV57", "MUOFF", "SIBD"] {
             apply(line, &events, &inner);
         }
         let state = inner.lock().unwrap().state.clone();
@@ -598,14 +660,66 @@ mod tests {
         // Reporting the last volume we saw as current, while disconnected,
         // would put a number on screen that nothing is backing.
         let (inner, events) = shared();
-        apply("PWON", &events, &inner);
+        apply("ZMON", &events, &inner);
         apply("MV57", &events, &inner);
+        apply("Z2ON", &events, &inner);
         set_reachable(&inner, &events, false);
 
         let state = inner.lock().unwrap().state.clone();
         assert!(!state.reachable);
         assert_eq!(state.power, None);
         assert_eq!(state.volume, None);
+        assert_eq!(state.zone2, None);
+    }
+
+    #[test]
+    fn zone2_state_builds_up_from_its_replies() {
+        // The reply set `Z2?` and `Z2MU?` get from the AVR-S720W.
+        let (inner, events) = shared();
+        for line in ["Z2OFF", "Z2NET", "Z230", "Z2MUOFF"] {
+            apply(line, &events, &inner);
+        }
+        let zone = inner.lock().unwrap().state.zone2.clone().unwrap();
+        assert_eq!(zone.power, Some(false));
+        assert_eq!(zone.input.as_deref(), Some("NET"));
+        assert_eq!(zone.muted, Some(false));
+        assert!((zone.volume.unwrap() - 30.0 / 98.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_kitchen_alone_does_not_turn_the_living_room_on() {
+        // Zone 2 waking the receiver sends PWON; the main zone stays off.
+        let (inner, events) = shared();
+        for line in ["ZMOFF", "Z2OFF", "PWON", "Z2ON"] {
+            apply(line, &events, &inner);
+        }
+        let state = inner.lock().unwrap().state.clone();
+        assert_eq!(state.power, Some(false));
+        assert_eq!(state.output(), Some(Output::Zone2));
+    }
+
+    #[test]
+    fn standby_turns_every_zone_off() {
+        let (inner, events) = shared();
+        for line in ["ZMON", "Z2ON", "PWSTANDBY"] {
+            apply(line, &events, &inner);
+        }
+        let state = inner.lock().unwrap().state.clone();
+        assert!(state.all_off());
+    }
+
+    #[tokio::test]
+    async fn toggling_mute_in_the_kitchen_flips_the_kitchens_mute() {
+        let receiver = receiver_for_tests();
+        for line in ["ZMOFF", "MUON", "Z2ON", "Z2MUOFF"] {
+            apply(line, &receiver.events, &receiver.inner);
+        }
+        assert_eq!(
+            receiver
+                .resolve(Command::Volume(VolumeCmd::ToggleMute))
+                .unwrap(),
+            Command::Volume(VolumeCmd::Mute(true))
+        );
     }
 
     fn receiver_for_tests() -> DenonReceiver {
@@ -625,7 +739,7 @@ mod tests {
     #[tokio::test]
     async fn toggle_resolves_against_known_state() {
         let receiver = receiver_for_tests();
-        apply("PWON", &receiver.events, &receiver.inner);
+        apply("ZMON", &receiver.events, &receiver.inner);
         assert_eq!(
             receiver.resolve(Command::Power(PowerState::Toggle)).unwrap(),
             Command::Power(PowerState::Off)

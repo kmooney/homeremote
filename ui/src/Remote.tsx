@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
-import type { Command, Device, NavKey, TransportKey } from "./api";
+import { outputOf, type Command, type Device, type NavKey, type TransportKey } from "./api";
 import { Inputs } from "./Inputs";
+import { OUTPUT_NAMES, Outputs, ZONE_NAMES } from "./Outputs";
 import { HoldButton, REPEAT_INTERVAL } from "./HoldButton";
 
 /** Laptop keys that drive the Apple TV while the remote tab is open. */
@@ -30,9 +31,22 @@ interface Props {
   onSend: (deviceId: string, command: Command) => Promise<void>;
 }
 
+/** A 0–1 level as the percentage shown, or a dash when not known. */
+const percent = (level: number | null | undefined) =>
+  level == null ? "—" : `${Math.round(level * 100)}%`;
+
 export function Remote({ volumeDevice, remoteDevice, inputDevice, onSend }: Props) {
-  const volume = volumeDevice?.state.volume;
-  const muted = volumeDevice?.state.muted ?? false;
+  // The volume buttons reach whichever zones are playing, so show the level of
+  // the room being controlled: the kitchen's when it plays alone.
+  const output = outputOf(volumeDevice?.state);
+  const zone = output === "zone2" ? volumeDevice?.state.zone2 : volumeDevice?.state;
+  const volume = zone?.volume;
+  const muted = zone?.muted ?? false;
+  const title = !volumeDevice
+    ? "Volume"
+    : output
+      ? `Volume — ${output === "both" ? `${ZONE_NAMES.main} + ${ZONE_NAMES.zone2}` : OUTPUT_NAMES[output]}`
+      : `Volume — ${volumeDevice.name}`;
 
   const sendVolume = (command: Command) => {
     if (volumeDevice) onSend(volumeDevice.id, command);
@@ -73,13 +87,14 @@ export function Remote({ volumeDevice, remoteDevice, inputDevice, onSend }: Prop
 
   return (
     <>
+      <Outputs device={inputDevice} onSend={onSend} />
       <Inputs device={inputDevice} onSend={onSend} />
 
       <div className="card">
-        <h2>{volumeDevice ? `Volume — ${volumeDevice.name}` : "Volume"}</h2>
+        <h2>{title}</h2>
 
         <div className="level">
-          {volume == null ? "—" : `${Math.round(volume * 100)}%`}
+          {percent(volume)}
           <small>
             {!volumeDevice
               ? "no device can control volume"
@@ -87,7 +102,9 @@ export function Remote({ volumeDevice, remoteDevice, inputDevice, onSend }: Prop
                 ? "not reachable"
                 : muted
                   ? "muted"
-                  : (volumeDevice.state.input ?? "")}
+                  : output === "both"
+                    ? `${ZONE_NAMES.zone2} ${percent(volumeDevice.state.zone2?.volume)}`
+                    : (volumeDevice.state.input ?? "")}
           </small>
         </div>
 

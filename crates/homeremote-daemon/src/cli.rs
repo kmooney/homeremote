@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use homeremote::config::{Config, DeviceConfig};
-use homeremote::device::{Command, NavKey, PowerState, TransportKey, VolumeCmd};
+use homeremote::device::{Command, NavKey, Output, PowerState, TransportKey, VolumeCmd};
 
 /// Find the one device matching `needle`, by id or name, case-insensitively.
 ///
@@ -81,6 +81,13 @@ pub fn parse_command(words: &[String]) -> Result<Command> {
             let name = rest.first().context("input takes a name, e.g. MPLAY")?;
             Ok(Command::Input(name.clone()))
         }
+
+        "output" => Ok(Command::Output(match arg.as_deref() {
+            Some("main") | Some("1") => Output::Main,
+            Some("zone2") | Some("2") => Output::Zone2,
+            Some("both") => Output::Both,
+            _ => bail!("output takes main, zone2, or both"),
+        })),
 
         "nav" => Ok(Command::Nav(match arg.as_deref() {
             Some("up") => NavKey::Up,
@@ -200,6 +207,19 @@ mod tests {
             parse_command(&words("mute toggle")).unwrap(),
             Command::Volume(VolumeCmd::ToggleMute)
         );
+    }
+
+    #[test]
+    fn parses_outputs() {
+        assert_eq!(
+            parse_command(&words("output zone2")).unwrap(),
+            Command::Output(Output::Zone2)
+        );
+        assert_eq!(
+            parse_command(&words("output 1")).unwrap(),
+            Command::Output(Output::Main)
+        );
+        assert!(parse_command(&words("output kitchen")).is_err());
     }
 
     #[test]

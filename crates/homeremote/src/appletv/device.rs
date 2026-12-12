@@ -179,6 +179,7 @@ async fn dispatch(link: &mut Link, command: &Command, keyboard: &Keyboard<'_>) -
             Ok(())
         }
         Command::Input(_) => Err(Error::Unsupported("the Apple TV has no inputs")),
+        Command::Output(_) => Err(Error::Unsupported("the Apple TV has no zones")),
         Command::Raw(_) => Err(Error::Unsupported(
             "the Apple TV takes named commands, not raw strings",
         )),

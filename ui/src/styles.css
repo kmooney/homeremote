@@ -257,3 +257,7 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .empty { color: var(--muted); font-size: 14px; text-align: center; padding: 24px 8px; }
 .empty code { background: var(--surface-raised); padding: 2px 6px; border-radius: 6px; font-size: 13px; }
+
+/* Output: the rooms the receiver plays in, side by side. */
+.outputs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.output-note { margin: 10px 0 0; font-size: 13px; color: var(--muted); }

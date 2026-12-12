@@ -96,6 +96,18 @@ pub enum TransportKey {
     Previous,
 }
 
+/// Which of a receiver's zones are playing.
+///
+/// `Both` means zone 2 follows the main zone's source, so the two rooms play
+/// the same thing. Both zones on with different sources is none of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Output {
+    Main,
+    Zone2,
+    Both,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Command {
@@ -107,6 +119,8 @@ pub enum Command {
     Transport(TransportKey),
     /// Replace what the device's focused text field holds.
     Text(String),
+    /// Choose which of a receiver's zones play.
+    Output(Output),
     /// Escape hatch: a raw protocol string, passed through untouched.
     Raw(String),
 }
@@ -121,13 +135,37 @@ impl Command {
             Command::Nav(_) => "navigation",
             Command::Transport(_) => "transport",
             Command::Text(_) => "text",
+            Command::Output(_) => "output",
             Command::Raw(_) => "raw",
         }
     }
 }
 
+/// The source that a zone set to follow the main zone reports.
+pub const FOLLOWS_MAIN: &str = "SOURCE";
+
+/// A receiver's second zone. Its own power, volume and source.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ZoneState {
+    pub power: Option<bool>,
+    /// 0.0–1.0, on the same scale as the main zone.
+    pub volume: Option<f32>,
+    pub muted: Option<bool>,
+    /// A source code, or [`FOLLOWS_MAIN`].
+    pub input: Option<String>,
+}
+
+impl ZoneState {
+    pub fn follows_main(&self) -> bool {
+        self.input.as_deref() == Some(FOLLOWS_MAIN)
+    }
+}
+
 /// Last-known state. Every field is optional because a device may not have told
 /// us yet, and guessing is worse than admitting we don't know.
+///
+/// On a receiver, `power`, `volume`, `muted` and `input` describe the main
+/// zone, and `zone2` the second one.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceState {
     pub reachable: bool,
@@ -139,6 +177,33 @@ pub struct DeviceState {
     /// What the focused text field holds, or `None` when no field is focused
     /// and there is nothing to type into.
     pub keyboard: Option<String>,
+    /// A receiver's second zone. `None` on devices without one, and until the
+    /// receiver has answered.
+    pub zone2: Option<ZoneState>,
+}
+
+impl DeviceState {
+    /// Which zones are playing, or `None` when that is not one of the
+    /// [`Output`] choices: everything off, the two zones on with different
+    /// sources, or state not known yet.
+    pub fn output(&self) -> Option<Output> {
+        let zone2 = self.zone2.as_ref()?;
+        match (self.power?, zone2.power?) {
+            (true, false) => Some(Output::Main),
+            (false, true) => Some(Output::Zone2),
+            (true, true) if zone2.follows_main() => Some(Output::Both),
+            _ => None,
+        }
+    }
+
+    /// Whether every zone is known to be off.
+    pub fn all_off(&self) -> bool {
+        self.power == Some(false)
+            && self
+                .zone2
+                .as_ref()
+                .is_none_or(|zone| zone.power == Some(false))
+    }
 }
 
 /// A state change pushed by the device itself.
@@ -154,6 +219,8 @@ pub enum DeviceEvent {
     Input(String),
     /// A text field gained focus (with its text) or lost it.
     Keyboard(Option<String>),
+    /// Anything about a receiver's second zone changed; this is all of it.
+    Zone2(ZoneState),
     Reachability(bool),
 }
 

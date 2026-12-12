@@ -7,6 +7,9 @@ export type NavKey =
 export type TransportKey =
   | "play" | "pause" | "play-pause" | "stop" | "next" | "previous";
 
+/** Which of the receiver's zones play. "both" means zone 2 follows the main zone. */
+export type Output = "main" | "zone2" | "both";
+
 /** Mirrors the Rust `Command` enum's serde representation. */
 export type Command =
   | { power: PowerState }
@@ -16,6 +19,7 @@ export type Command =
   | { transport: TransportKey }
   /** Replaces what the focused text field holds. */
   | { text: string }
+  | { output: Output }
   | { raw: string };
 
 export interface Capabilities {
@@ -34,6 +38,33 @@ export interface DeviceState {
   input: string | null;
   /** The focused text field's contents, or null when none is focused. */
   keyboard: string | null;
+  /** The receiver's second zone; null without one or until it has answered. */
+  zone2: ZoneState | null;
+}
+
+/** Zone 2's input when it plays whatever the main zone plays. */
+export const FOLLOWS_MAIN = "SOURCE";
+
+export interface ZoneState {
+  power: boolean | null;
+  volume: number | null;
+  muted: boolean | null;
+  /** A source code, or FOLLOWS_MAIN. */
+  input: string | null;
+}
+
+/**
+ * Which zones are playing, as one of the output choices. Null when off, not
+ * known, or when the two zones play different sources. Mirrors
+ * `DeviceState::output` in Rust.
+ */
+export function outputOf(state: DeviceState | undefined): Output | null {
+  const zone2 = state?.zone2;
+  if (!state || !zone2 || state.power == null || zone2.power == null) return null;
+  if (state.power && !zone2.power) return "main";
+  if (!state.power && zone2.power) return "zone2";
+  if (state.power && zone2.power && zone2.input === FOLLOWS_MAIN) return "both";
+  return null;
 }
 
 export interface InputOption {
@@ -78,6 +109,7 @@ export type DeviceEventPayload =
   | { muted: boolean }
   | { input: string }
   | { keyboard: string | null }
+  | { zone2: ZoneState }
   | { reachability: boolean };
 
 /** Messages pushed over the WebSocket. */
